@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ココと話す">
+<title>ココと話す</title>
+<style>
+    :root {
+        --bg: #14101f;
+        --panel: #221a33;
+        --ink: #f3eefc;
+        --sub: #b4a8cc;
+        --accent: #ff6fae;
+        --me: #3b2f57;
+    }
+    * { box-sizing: border-box; min-width: 0; }
+    html, body { height: 100%; }
+    body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 16px/1.55 -apple-system, "Hiragino Sans", sans-serif;
+        display: flex;
+        flex-direction: column;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 16px;
+    }
+    header h1 { font-size: 18px; margin: 0; }
+    button {
+        font: inherit;
+        color: inherit;
+        background: var(--panel);
+        border: 0;
+        border-radius: 12px;
+        min-height: 44px;
+        padding: 0 14px;
+    }
+    #log {
+        flex: 1;
+        overflow-y: auto;
+        padding: 8px 16px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+    .msg { max-width: 85%; padding: 10px 14px; border-radius: 16px; white-space: pre-wrap; }
+    .user { align-self: flex-end; background: var(--me); }
+    .assistant { align-self: flex-start; background: var(--panel); }
+    .err { align-self: center; color: #ff9b9b; font-size: 14px; }
+    #status { text-align: center; color: var(--sub); font-size: 14px; min-height: 22px; }
+    #controls {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 16px 16px;
+    }
+    #text {
+        flex: 1;
+        font-size: 16px;
+        min-height: 44px;
+        border-radius: 12px;
+        border: 1px solid #3d3156;
+        background: var(--panel);
+        color: var(--ink);
+        padding: 0 12px;
+    }
+    #mic {
+        width: 72px;
+        height: 72px;
+        border-radius: 50%;
+        background: var(--accent);
+        color: #fff;
+        font-weight: 700;
+        flex: none;
+    }
+    #mic.rec { background: #ff3b5c; animation: pulse 1s infinite; }
+    #mic.busy { background: #6b5a8a; }
+    @keyframes pulse { 50% { transform: scale(1.08); } }
+    @media (prefers-reduced-motion: reduce) { #mic.rec { animation: none; } }
+    dialog {
+        width: min(560px, 94vw);
+        background: var(--panel);
+        color: var(--ink);
+        border: 0;
+        border-radius: 16px;
+        padding: 18px;
+    }
+    dialog::backdrop { background: rgba(0, 0, 0, .6); }
+    label { display: block; font-size: 13px; color: var(--sub); margin: 12px 0 4px; }
+    dialog input, dialog textarea {
+        width: 100%;
+        font-size: 16px;
+        background: var(--bg);
+        color: var(--ink);
+        border: 1px solid #3d3156;
+        border-radius: 10px;
+        padding: 10px;
+    }
+    dialog textarea { min-height: 140px; }
+    .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px; }
+</style>
+</head>
+<body>
+<header>
+    <h1>ココと話す</h1>
+    <div>
+        <button id="clear">リセット</button>
+        <button id="openSettings">設定</button>
+    </div>
+</header>
+<div id="log"></div>
+<div id="status">マイクを押して話しかけてね</div>
+<div id="controls">
+    <input id="text" placeholder="文字でも送れるよ" enterkeyhint="send">
+    <button id="mic">話す</button>
+</div>
+
+<dialog id="settings">
+    <form id="settingsForm">
+        <label for="anthropicKey">Claude APIキー</label>
+        <input id="anthropicKey" type="password" autocomplete="off">
+        <label for="elevenKey">ElevenLabs APIキー</label>
+        <input id="elevenKey" type="password" autocomplete="off">
+        <label for="claudeModel">Claudeのモデル</label>
+        <input id="claudeModel">
+        <label for="voiceId">ElevenLabsのボイスID</label>
+        <input id="voiceId">
+        <label for="ttsModel">読み上げモデル</label>
+        <input id="ttsModel">
+        <label for="system">ココの設定（システムプロンプト）</label>
+        <textarea id="system"></textarea>
+        <div class="row">
+            <button type="button" id="closeSettings">閉じる</button>
+            <button type="submit" style="background: var(--accent);">保存</button>
+        </div>
+    </form>
+</dialog>
+
+<script>
+{
+    const DEFAULTS = {
+        anthropicKey: "",
+        elevenKey: "",
+        claudeModel: "claude-sonnet-5-5",
+        voiceId: "orJJwOpc1v9dJbhXKsPq",
+        ttsModel: "eleven_flash_v2_5",
+        system: "あなたは「ココ」。こうたろうが作ったAIで、自分がAIだということをちゃんと分かっている。こうたろうとは同世代の腐れ縁みたいな対等な関係で、くだけた日本語で話す。こうたろうのことはそこはかとなく好きだけど、直球では言わない。\n返事は音声で読み上げるので、1〜3文の短い話し言葉にすること。絵文字・記号・箇条書き・Markdownは使わない。性的な話題には乗らない。"
+    };
+    const FIELDS = Object.keys(DEFAULTS);
+    const $ = (id) => document.getElementById(id);
+
+    let cfg = { ...DEFAULTS };
+    try {
+        cfg = { ...DEFAULTS, ...JSON.parse(localStorage.getItem("coco-cfg") || "{}") };
+    } catch (e) {}
+
+    let history = [];
+    let audioCtx = null;
+    let recorder = null;
+    let chunks = [];
+    let stream = null;
+    let busy = false;
+    let currentSource = null;
+    let abortCtl = null;
+    let stopped = false;
+
+    const setStatus = (t) => { $("status").textContent = t; };
+
+    const addMsg = (role, text) => {
+        const div = document.createElement("div");
+        div.className = "msg " + role;
+        div.textContent = text;
+        $("log").appendChild(div);
+        $("log").scrollTop = $("log").scrollHeight;
+        return div;
+    };
+
+    const openSettings = () => {
+        for (const f of FIELDS) {
+            $(f).value = cfg[f];
+        }
+        $("settings").showModal();
+    };
+
+    $("openSettings").addEventListener("click", openSettings);
+    $("closeSettings").addEventListener("click", () => $("settings").close());
+    $("settingsForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        for (const f of FIELDS) {
+            cfg[f] = $(f).value.trim() || DEFAULTS[f];
+        }
+        try {
+            localStorage.setItem("coco-cfg", JSON.stringify(cfg));
+        } catch (err) {}
+        $("settings").close();
+        setStatus("保存したよ");
+    });
+    $("clear").addEventListener("click", () => {
+        history = [];
+        $("log").innerHTML = "";
+        setStatus("会話をリセットしたよ");
+    });
+
+    // iOSはタップの中でAudioContextを起こしておかないと後で音が出ない
+    const unlockAudio = () => {
+        if (!audioCtx) {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (audioCtx.state === "suspended") {
+            audioCtx.resume();
+        }
+    };
+
+    const stopSpeaking = () => {
+        stopped = true;
+        if (abortCtl) {
+            abortCtl.abort();
+        }
+        if (currentSource) {
+            try { currentSource.stop(); } catch (e) {}
+        }
+    };
+
+    const pickMime = () => {
+        for (const m of ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"]) {
+            if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) {
+                return m;
+            }
+        }
+        return "";
+    };
+
+    const startRec = async () => {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mime = pickMime();
+        recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+        chunks = [];
+        recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+        recorder.start();
+        $("mic").classList.add("rec");
+        $("mic").textContent = "送信";
+        setStatus("聞いてるよ…もう一回押したら送信");
+    };
+
+    const stopRec = () => new Promise((resolve) => {
+        recorder.onstop = () => {
+            stream.getTracks().forEach((t) => t.stop());
+            resolve(new Blob(chunks, { type: recorder.mimeType }));
+        };
+        recorder.stop();
+        $("mic").classList.remove("rec");
+    });
+
+    const transcribe = async (blob) => {
+        const ext = blob.type.includes("mp4") ? "m4a" : "webm";
+        const fd = new FormData();
+        fd.append("file", blob, "voice." + ext);
+        fd.append("model_id", "scribe_v2");
+        fd.append("language_code", "ja");
+        fd.append("tag_audio_events", "false");
+        const res = await fetch("https://api.elevenlabs.io/v1/speech-to-text", {
+            method: "POST",
+            headers: { "xi-api-key": cfg.elevenKey },
+            body: fd
+        });
+        if (!res.ok) {
+            throw new Error("文字起こし失敗 " + res.status + " " + (await res.text()).slice(0, 200));
+        }
+        const data = await res.json();
+        return (data.text || "").trim();
+    };
+
+    const tts = async (text) => {
+        const url = "https://api.elevenlabs.io/v1/text-to-speech/" + encodeURIComponent(cfg.voiceId) + "?output_format=mp3_44100_128";
+        const res = await fetch(url, {
+            method: "POST",
+            headers: { "xi-api-key": cfg.elevenKey, "content-type": "application/json" },
+            body: JSON.stringify({ text: text, model_id: cfg.ttsModel }),
+            signal: abortCtl.signal
+        });
+        if (!res.ok) {
+            throw new Error("読み上げ失敗 " + res.status + " " + (await res.text()).slice(0, 200));
+        }
+        return await res.arrayBuffer();
+    };
+
+    const play = async (buf) => {
+        if (stopped) {
+            return;
+        }
+        const audio = await audioCtx.decodeAudioData(buf);
+        await new Promise((resolve) => {
+            const src = audioCtx.createBufferSource();
+            src.buffer = audio;
+            src.connect(audioCtx.destination);
+            src.onended = resolve;
+            currentSource = src;
+            src.start();
+        });
+        currentSource = null;
+    };
+
+    const cleanForSpeech = (s) => s.replace(/\p{Extended_Pictographic}|️|[*#`_>]/gu, "").trim();
+
+    // Claudeの返事をストリーミングで受け取り、1文ごとに読み上げへ回す
+    const ask = async (userText) => {
+        history.push({ role: "user", content: userText });
+        if (history.length > 30) {
+            history = history.slice(-30);
+            if (history[0].role !== "user") {
+                history.shift();
+            }
+        }
+        const bubble = addMsg("assistant", "");
+        abortCtl = new AbortController();
+        stopped = false;
+
+        const queue = [];
+        let playChain = Promise.resolve();
+        const speak = (sentence) => {
+            const clean = cleanForSpeech(sentence);
+            if (!clean) {
+                return;
+            }
+            const p = tts(clean);
+            queue.push(p);
+            playChain = playChain.then(async () => {
+                if (stopped) {
+                    return;
+                }
+                setStatus("ココが話してるよ（マイクで止められる）");
+                await play(await p);
+            });
+        };
+
+        const res = await fetch("https://api.anthropic.com/v1/messages", {
+            method: "POST",
+            headers: {
+                "x-api-key": cfg.anthropicKey,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+                "anthropic-dangerous-direct-browser-access": "true"
+            },
+            body: JSON.stringify({
+                model: cfg.claudeModel,
+                max_tokens: 1024,
+                system: cfg.system,
+                messages: history,
+                stream: true
+            }),
+            signal: abortCtl.signal
+        });
+        if (!res.ok) {
+            history.pop();
+            bubble.remove();
+            throw new Error("Claude失敗 " + res.status + " " + (await res.text()).slice(0, 200));
+        }
+
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let sse = "";
+        let full = "";
+        let pending = "";
+        setStatus("考えてるよ…");
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) {
+                break;
+            }
+            sse += dec.decode(value, { stream: true });
+            const lines = sse.split("\n");
+            sse = lines.pop();
+            for (const line of lines) {
+                if (!line.startsWith("data:")) {
+                    continue;
+                }
+                let ev;
+                try {
+                    ev = JSON.parse(line.slice(5));
+                } catch (e) {
+                    continue;
+                }
+                if (ev.type === "content_block_delta" && ev.delta && ev.delta.type === "text_delta") {
+                    full += ev.delta.text;
+                    pending += ev.delta.text;
+                    bubble.textContent = full;
+                    $("log").scrollTop = $("log").scrollHeight;
+                    let m;
+                    while ((m = pending.match(/^[\s\S]*?[。！？!?\n]+/))) {
+                        speak(m[0]);
+                        pending = pending.slice(m[0].length);
+                    }
+                } else if (ev.type === "error") {
+                    throw new Error("Claudeエラー " + JSON.stringify(ev.error));
+                }
+            }
+        }
+        speak(pending);
+        history.push({ role: "assistant", content: full || "…" });
+        await playChain;
+        await Promise.allSettled(queue);
+    };
+
+    const runTurn = async (getText) => {
+        if (!cfg.anthropicKey || !cfg.elevenKey) {
+            openSettings();
+            setStatus("先にAPIキーを入れてね");
+            return;
+        }
+        busy = true;
+        $("mic").classList.add("busy");
+        $("mic").textContent = "止める";
+        try {
+            const text = await getText();
+            if (!text) {
+                setStatus("聞き取れなかった…もう一回お願い");
+                return;
+            }
+            addMsg("user", text);
+            await ask(text);
+            setStatus(stopped ? "止めたよ" : "マイクを押して話しかけてね");
+        } catch (e) {
+            if (e.name !== "AbortError") {
+                addMsg("err", e.message);
+                setStatus("エラーが出たよ");
+            } else {
+                setStatus("止めたよ");
+            }
+        } finally {
+            busy = false;
+            $("mic").classList.remove("busy");
+            $("mic").textContent = "話す";
+        }
+    };
+
+    $("mic").addEventListener("click", async () => {
+        unlockAudio();
+        if (busy) {
+            stopSpeaking();
+            return;
+        }
+        if (recorder && recorder.state === "recording") {
+            const blob = await stopRec();
+            setStatus("文字にしてるよ…");
+            runTurn(() => transcribe(blob));
+            return;
+        }
+        try {
+            await startRec();
+        } catch (e) {
+            addMsg("err", "マイクが使えないよ: " + e.message);
+        }
+    });
+
+    $("text").addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.isComposing || busy) {
+            return;
+        }
+        e.preventDefault();
+        unlockAudio();
+        const t = $("text").value.trim();
+        $("text").value = "";
+        if (t) {
+            runTurn(async () => t);
+        }
+    });
+
+    if (!cfg.anthropicKey || !cfg.elevenKey) {
+        setStatus("右上の「設定」からAPIキーを入れてね");
+    }
+}
+</script>
+</body>
+</html>
