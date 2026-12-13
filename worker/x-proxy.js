@@ -4,8 +4,11 @@
 //   X_BEARER_TOKEN : X APIのBearer Token
 //   APP_PASSWORD   : アプリと決めた合言葉
 //
-// できること：POST /user-posts  { "username": "xxx", "count": 10 }
-//   → プロフィールと最近のポスト（リポスト・返信は除く）を返す
+// できること：
+//   POST /user-posts  { "username": "xxx", "count": 10 }
+//     → プロフィールと最近のポスト（リポスト・返信は除く）を返す
+//   POST /search      { "query": "検索ワード", "count": 10 }
+//     → 最近7日間のポストをキーワードで探して返す（リポストは除く）
 
 const ALLOWED_ORIGIN = "https://koutarouoono.github.io";
 const MAX_COUNT = 20;
@@ -84,6 +87,43 @@ const userPosts = async (env, username, count) => {
     });
 };
 
+// キーワードで最近7日間のポストを探す（リポストは除く）
+const searchPosts = async (env, query, count) => {
+    const q = String(query || "").trim();
+    if (!q || q.length > 400) {
+        return json(400, { error: "検索ワードが空か長すぎる" });
+    }
+    const n = Math.min(MAX_COUNT, Math.max(10, parseInt(count, 10) || 10));
+    const fullQuery = /-is:retweet/.test(q) ? q : q + " -is:retweet";
+
+    const t = await callX(env, "/tweets/search/recent?max_results=" + n
+        + "&query=" + encodeURIComponent(fullQuery)
+        + "&tweet.fields=created_at,public_metrics,author_id"
+        + "&expansions=author_id&user.fields=username,name");
+    if (!t.ok) {
+        return json(t.status, { error: "検索できなかった", detail: t.body });
+    }
+
+    const users = {};
+    for (const u of (t.body.includes && t.body.includes.users) || []) {
+        users[u.id] = u;
+    }
+    return json(200, {
+        query: fullQuery,
+        posts: (t.body.data || []).map((p) => {
+            const u = users[p.author_id] || {};
+            return {
+                author: u.name,
+                username: u.username,
+                created_at: p.created_at,
+                text: p.text,
+                likes: p.public_metrics ? p.public_metrics.like_count : undefined,
+                reposts: p.public_metrics ? p.public_metrics.retweet_count : undefined
+            };
+        })
+    });
+};
+
 export default {
     async fetch(request, env) {
         if (request.method === "OPTIONS") {
@@ -99,6 +139,9 @@ export default {
         const body = await request.json().catch(() => ({}));
         if (path === "/user-posts") {
             return userPosts(env, body.username, body.count);
+        }
+        if (path === "/search") {
+            return searchPosts(env, body.query, body.count);
         }
         return json(404, { error: "そんな道はないよ" });
     }

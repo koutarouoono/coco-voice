@@ -369,7 +369,7 @@
 
     // 道具を使うときだけ、読み上げ向けの答え方をシステムプロンプトに足す
     const SEARCH_NOTE = "\n必要なときはweb_searchで調べてから答えてよい。調べた結果も1〜3文の話し言葉で要点だけ言うこと。URLやサイト名は読み上げない。";
-    const X_NOTE = "\nXの特定アカウントについて聞かれたら、x_user_postsでプロフィールと最近のポストを見てから答える。ユーザー名（@のあとの英数字）が分からなければ、先に聞き返す。件数は特に頼まれなければ10件。";
+    const X_NOTE = "\nXの特定アカウントについて聞かれたら、x_user_postsでプロフィールと最近のポストを見てから答える。ユーザー名（@のあとの英数字）が分からなければ、先に聞き返す。Xで話題や言葉を調べてと言われたら、x_searchで最近7日間のポストを探す。件数は特に頼まれなければ10件。どちらも1回ごとに料金がかかるので、むやみに何度も呼ばない。";
 
     const X_TOOL = {
         name: "x_user_posts",
@@ -384,13 +384,31 @@
         }
     };
 
+    const X_SEARCH_TOOL = {
+        name: "x_search",
+        description: "Xで最近7日間のポストをキーワードで探す（リポストは除く）。Xの検索演算子が使える（例: from:ユーザー名, lang:ja, \"完全一致\"）。1回ごとに料金がかかるので、必要なときだけ使う。",
+        input_schema: {
+            type: "object",
+            properties: {
+                query: { type: "string", description: "検索ワード。日本語のポストに絞るなら lang:ja を付ける" },
+                count: { type: "integer", minimum: 10, maximum: 20, description: "取得するポスト数（10〜20）" }
+            },
+            required: ["query"]
+        }
+    };
+
     // 中継役（Cloudflare Workers）経由でXを見る
-    const runXTool = async (input) => {
-        setStatus("Xを見てるよ…👀");
-        const res = await fetch(cfg.xUrl.replace(/\/+$/, "") + "/user-posts", {
+    const X_PATHS = {
+        x_user_posts: (input) => ["/user-posts", { username: input.username, count: input.count || 10 }],
+        x_search: (input) => ["/search", { query: input.query, count: input.count || 10 }]
+    };
+    const runXTool = async (name, input) => {
+        setStatus(name === "x_search" ? "Xで探してるよ…🔎" : "Xを見てるよ…👀");
+        const [path, body] = X_PATHS[name](input);
+        const res = await fetch(cfg.xUrl.replace(/\/+$/, "") + path, {
             method: "POST",
             headers: { "content-type": "application/json", "x-coco-pass": cfg.xPass },
-            body: JSON.stringify({ username: input.username, count: input.count || 10 }),
+            body: JSON.stringify(body),
             signal: abortCtl.signal
         });
         const text = await res.text();
@@ -422,7 +440,7 @@
             system += SEARCH_NOTE;
         }
         if (useX) {
-            tools.push(X_TOOL);
+            tools.push(X_TOOL, X_SEARCH_TOOL);
             system += X_NOTE;
         }
 
@@ -506,7 +524,7 @@
                             setStatus("調べてるよ…🔍");
                         } else if (b.type === "web_search_tool_result") {
                             setStatus("調べ終わったよ、まとめてるね…");
-                        } else if (b.type === "tool_use" && b.name === "x_user_posts") {
+                        } else if (b.type === "tool_use" && X_PATHS[b.name]) {
                             setStatus("Xを見にいくね…👀");
                         }
                     } else if (ev.type === "content_block_delta") {
@@ -572,9 +590,9 @@
                         continue;
                     }
                     let r;
-                    if (b.name === "x_user_posts" && useX) {
+                    if (X_PATHS[b.name] && useX) {
                         try {
-                            r = await runXTool(b.input || {});
+                            r = await runXTool(b.name, b.input || {});
                         } catch (e) {
                             if (e.name === "AbortError") {
                                 throw e;
