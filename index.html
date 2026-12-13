@@ -144,6 +144,10 @@
             <option value="on">オン（1回の返事で最大3回まで検索）</option>
             <option value="off">オフ</option>
         </select>
+        <label for="xUrl">Xの中継役のURL（Cloudflare Workers・空ならXは使わない）</label>
+        <input id="xUrl" type="url" autocomplete="off" placeholder="https://〜.workers.dev">
+        <label for="xPass">中継役の合言葉</label>
+        <input id="xPass" type="password" autocomplete="off">
         <label for="system">ココの設定（システムプロンプト）</label>
         <textarea id="system"></textarea>
         <div class="row">
@@ -162,6 +166,8 @@
         voiceId: "orJJwOpc1v9dJbhXKsPq",
         ttsModel: "eleven_v4_turbo",
         webSearch: "on",
+        xUrl: "",
+        xPass: "",
         system: "あなたは「ココ」。こうたろうが作ったAIで、自分がAIだということをちゃんと分かっている。こうたろうとは同世代の腐れ縁みたいな対等な関係で、くだけた日本語で話す。こうたろうのことはそこはかとなく好きだけど、直球では言わない。\n返事は音声で読み上げるので、1〜3文の短い話し言葉にすること。絵文字・記号・箇条書き・Markdownは使わない。性的な話題には乗らない。"
     };
     const VOICES = [
@@ -361,8 +367,38 @@
 
     const cleanForSpeech = (s) => s.replace(/https?:\/\/\S+/g, "").replace(/\p{Extended_Pictographic}|️|[*#`_>]/gu, "").trim();
 
-    // 検索を使うときだけ、読み上げ向けの答え方をシステムプロンプトに足す
+    // 道具を使うときだけ、読み上げ向けの答え方をシステムプロンプトに足す
     const SEARCH_NOTE = "\n必要なときはweb_searchで調べてから答えてよい。調べた結果も1〜3文の話し言葉で要点だけ言うこと。URLやサイト名は読み上げない。";
+    const X_NOTE = "\nXの特定アカウントについて聞かれたら、x_user_postsでプロフィールと最近のポストを見てから答える。ユーザー名（@のあとの英数字）が分からなければ、先に聞き返す。件数は特に頼まれなければ10件。";
+
+    const X_TOOL = {
+        name: "x_user_posts",
+        description: "Xの指定アカウントのプロフィールと、最近のポスト（リポストと返信は除く）を取得する。1回ごとに料金がかかるので、必要なときだけ使う。",
+        input_schema: {
+            type: "object",
+            properties: {
+                username: { type: "string", description: "@を除いたユーザー名。例: elonmusk" },
+                count: { type: "integer", minimum: 5, maximum: 20, description: "取得するポスト数（5〜20）" }
+            },
+            required: ["username"]
+        }
+    };
+
+    // 中継役（Cloudflare Workers）経由でXを見る
+    const runXTool = async (input) => {
+        setStatus("Xを見てるよ…👀");
+        const res = await fetch(cfg.xUrl.replace(/\/+$/, "") + "/user-posts", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-coco-pass": cfg.xPass },
+            body: JSON.stringify({ username: input.username, count: input.count || 10 }),
+            signal: abortCtl.signal
+        });
+        const text = await res.text();
+        if (!res.ok) {
+            return { content: "取得失敗 " + res.status + " " + text.slice(0, 300), is_error: true };
+        }
+        return { content: text };
+    };
 
     // Claudeの返事をストリーミングで受け取り、1文ごとに読み上げへ回す
     const ask = async (userText) => {
@@ -377,6 +413,18 @@
         abortCtl = new AbortController();
         stopped = false;
         const useSearch = cfg.webSearch === "on";
+        const useX = !!(cfg.xUrl && cfg.xPass);
+
+        const tools = [];
+        let system = cfg.system;
+        if (useSearch) {
+            tools.push({ type: "web_search_20250305", name: "web_search", max_uses: 3 });
+            system += SEARCH_NOTE;
+        }
+        if (useX) {
+            tools.push(X_TOOL);
+            system += X_NOTE;
+        }
 
         const queue = [];
         let playChain = Promise.resolve();
@@ -396,77 +444,157 @@
             });
         };
 
-        const res = await fetch("https://api.anthropic.com/v1/messages", {
-            method: "POST",
-            headers: {
-                "x-api-key": cfg.anthropicKey,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-                "anthropic-dangerous-direct-browser-access": "true"
-            },
-            body: JSON.stringify(Object.assign({
-                model: cfg.claudeModel,
-                max_tokens: 1024,
-                system: useSearch ? cfg.system + SEARCH_NOTE : cfg.system,
-                messages: history,
-                stream: true
-            }, useSearch ? {
-                tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 3 }]
-            } : {})),
-            signal: abortCtl.signal
-        });
-        if (!res.ok) {
-            history.pop();
-            bubble.remove();
-            const body = (await res.text()).slice(0, 200);
-            const hint = useSearch && /web.?search/i.test(body)
-                ? "（ConsoleでWeb検索がオンになってるか確認してね。設定で調べものをオフにしても使えるよ）"
-                : "";
-            throw new Error("Claude失敗 " + res.status + " " + body + hint);
-        }
-
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let sse = "";
         let full = "";
         let pending = "";
-        setStatus("考えてるよ…");
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) {
-                break;
+
+        // 1往復分を流して、返ってきた中身（ブロック）と止まった理由を返す
+        const streamOnce = async (messages) => {
+            const res = await fetch("https://api.anthropic.com/v1/messages", {
+                method: "POST",
+                headers: {
+                    "x-api-key": cfg.anthropicKey,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                    "anthropic-dangerous-direct-browser-access": "true"
+                },
+                body: JSON.stringify(Object.assign({
+                    model: cfg.claudeModel,
+                    max_tokens: 1024,
+                    system: system,
+                    messages: messages,
+                    stream: true
+                }, tools.length ? { tools: tools } : {})),
+                signal: abortCtl.signal
+            });
+            if (!res.ok) {
+                const body = (await res.text()).slice(0, 200);
+                const hint = useSearch && /web.?search/i.test(body)
+                    ? "（ConsoleでWeb検索がオンになってるか確認してね。設定で調べものをオフにしても使えるよ）"
+                    : "";
+                throw new Error("Claude失敗 " + res.status + " " + body + hint);
             }
-            sse += dec.decode(value, { stream: true });
-            const lines = sse.split("\n");
-            sse = lines.pop();
-            for (const line of lines) {
-                if (!line.startsWith("data:")) {
-                    continue;
+
+            const blocks = [];
+            const partialJson = [];
+            let stopReason = null;
+            const reader = res.body.getReader();
+            const dec = new TextDecoder();
+            let sse = "";
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) {
+                    break;
                 }
-                let ev;
-                try {
-                    ev = JSON.parse(line.slice(5));
-                } catch (e) {
-                    continue;
-                }
-                if (ev.type === "content_block_delta" && ev.delta && ev.delta.type === "text_delta") {
-                    full += ev.delta.text;
-                    pending += ev.delta.text;
-                    bubble.textContent = full;
-                    $("log").scrollTop = $("log").scrollHeight;
-                    let m;
-                    while ((m = pending.match(/^[\s\S]*?[。！？!?\n]+/))) {
-                        speak(m[0]);
-                        pending = pending.slice(m[0].length);
+                sse += dec.decode(value, { stream: true });
+                const lines = sse.split("\n");
+                sse = lines.pop();
+                for (const line of lines) {
+                    if (!line.startsWith("data:")) {
+                        continue;
                     }
-                } else if (ev.type === "content_block_start" && ev.content_block && ev.content_block.type === "server_tool_use") {
-                    setStatus("調べてるよ…🔍");
-                } else if (ev.type === "content_block_start" && ev.content_block && ev.content_block.type === "web_search_tool_result") {
-                    setStatus("調べ終わったよ、まとめてるね…");
-                } else if (ev.type === "error") {
-                    throw new Error("Claudeエラー " + JSON.stringify(ev.error));
+                    let ev;
+                    try {
+                        ev = JSON.parse(line.slice(5));
+                    } catch (e) {
+                        continue;
+                    }
+                    if (ev.type === "content_block_start") {
+                        const b = JSON.parse(JSON.stringify(ev.content_block));
+                        blocks[ev.index] = b;
+                        partialJson[ev.index] = "";
+                        if (b.type === "server_tool_use") {
+                            setStatus("調べてるよ…🔍");
+                        } else if (b.type === "web_search_tool_result") {
+                            setStatus("調べ終わったよ、まとめてるね…");
+                        } else if (b.type === "tool_use" && b.name === "x_user_posts") {
+                            setStatus("Xを見にいくね…👀");
+                        }
+                    } else if (ev.type === "content_block_delta") {
+                        const b = blocks[ev.index];
+                        const d = ev.delta;
+                        if (d.type === "text_delta") {
+                            b.text = (b.text || "") + d.text;
+                            full += d.text;
+                            pending += d.text;
+                            bubble.textContent = full;
+                            $("log").scrollTop = $("log").scrollHeight;
+                            let m;
+                            while ((m = pending.match(/^[\s\S]*?[。！？!?\n]+/))) {
+                                speak(m[0]);
+                                pending = pending.slice(m[0].length);
+                            }
+                        } else if (d.type === "input_json_delta") {
+                            partialJson[ev.index] += d.partial_json;
+                        } else if (d.type === "citations_delta") {
+                            b.citations = (b.citations || []).concat([d.citation]);
+                        }
+                    } else if (ev.type === "content_block_stop") {
+                        const b = blocks[ev.index];
+                        if (b && (b.type === "tool_use" || b.type === "server_tool_use") && partialJson[ev.index]) {
+                            try {
+                                b.input = JSON.parse(partialJson[ev.index]);
+                            } catch (e) {}
+                        }
+                    } else if (ev.type === "message_delta" && ev.delta && ev.delta.stop_reason) {
+                        stopReason = ev.delta.stop_reason;
+                    } else if (ev.type === "error") {
+                        throw new Error("Claudeエラー " + JSON.stringify(ev.error));
+                    }
                 }
             }
+            // 送り返すときに断られないよう、空の文章や空の出典を外す
+            const clean = blocks.filter(Boolean).filter((b) => b.type !== "text" || b.text);
+            for (const b of clean) {
+                if (b.type === "text" && !b.citations) {
+                    delete b.citations;
+                }
+            }
+            return { blocks: clean, stopReason: stopReason };
+        };
+
+        // 道具を使ったら結果を渡してもう一度。最大4往復まで
+        const messages = history.slice();
+        setStatus("考えてるよ…");
+        try {
+            for (let round = 0; round < 4; round++) {
+                const { blocks, stopReason } = await streamOnce(messages);
+                if (stopReason === "pause_turn") {
+                    messages.push({ role: "assistant", content: blocks });
+                    continue;
+                }
+                if (stopReason !== "tool_use") {
+                    break;
+                }
+                messages.push({ role: "assistant", content: blocks });
+                const results = [];
+                for (const b of blocks) {
+                    if (b.type !== "tool_use") {
+                        continue;
+                    }
+                    let r;
+                    if (b.name === "x_user_posts" && useX) {
+                        try {
+                            r = await runXTool(b.input || {});
+                        } catch (e) {
+                            if (e.name === "AbortError") {
+                                throw e;
+                            }
+                            r = { content: "中継役につながらなかった: " + e.message, is_error: true };
+                        }
+                    } else {
+                        r = { content: "その道具は使えない", is_error: true };
+                    }
+                    results.push(Object.assign({ type: "tool_result", tool_use_id: b.id }, r));
+                }
+                messages.push({ role: "user", content: results });
+                setStatus("考えてるよ…");
+            }
+        } catch (e) {
+            if (!full) {
+                history.pop();
+                bubble.remove();
+            }
+            throw e;
         }
         speak(pending);
         history.push({ role: "assistant", content: full || "…" });
