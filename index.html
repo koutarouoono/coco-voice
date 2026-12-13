@@ -129,7 +129,9 @@
         <input id="anthropicKey" type="password" autocomplete="off">
         <label for="elevenKey">ElevenLabs APIキー</label>
         <input id="elevenKey" type="password" autocomplete="off">
-        <label for="claudeModel">Claudeのモデル</label>
+        <label for="modelPick">Claudeのモデル</label>
+        <select id="modelPick"></select>
+        <label for="claudeModel">モデルID（その他を選んだとき）</label>
         <input id="claudeModel">
         <label for="voicePick">ココの声</label>
         <select id="voicePick"></select>
@@ -171,15 +173,30 @@
     }
     $("voicePick").add(new Option("その他（IDを入力）", ""));
 
-    // プルダウンで選んだ声のIDを下の欄に入れる。「その他」なら欄を直接書けるようにする
-    const syncVoiceField = () => {
-        const custom = $("voicePick").value === "";
-        $("voiceId").disabled = !custom;
+    const MODELS = [
+        { name: "Sonnet 5.5（速い・安い）", id: "claude-sonnet-5-5" },
+        { name: "Opus 5.5（賢い・高い）", id: "claude-opus-5-5" }
+    ];
+    for (const m of MODELS) {
+        $("modelPick").add(new Option(m.name, m.id));
+    }
+    $("modelPick").add(new Option("その他（IDを入力）", ""));
+
+    // プルダウンで選んだIDを下の欄に入れる。「その他」なら欄を直接書けるようにする
+    const PICKS = [
+        { pick: "voicePick", field: "voiceId", list: VOICES },
+        { pick: "modelPick", field: "claudeModel", list: MODELS }
+    ];
+    const syncField = (p) => {
+        const custom = $(p.pick).value === "";
+        $(p.field).disabled = !custom;
         if (!custom) {
-            $("voiceId").value = $("voicePick").value;
+            $(p.field).value = $(p.pick).value;
         }
     };
-    $("voicePick").addEventListener("change", syncVoiceField);
+    for (const p of PICKS) {
+        $(p.pick).addEventListener("change", () => syncField(p));
+    }
 
     let cfg = { ...DEFAULTS };
     try {
@@ -211,8 +228,10 @@
         for (const f of FIELDS) {
             $(f).value = cfg[f];
         }
-        $("voicePick").value = VOICES.some((v) => v.id === cfg.voiceId) ? cfg.voiceId : "";
-        syncVoiceField();
+        for (const p of PICKS) {
+            $(p.pick).value = p.list.some((x) => x.id === cfg[p.field]) ? cfg[p.field] : "";
+            syncField(p);
+        }
         $("settings").showModal();
     };
 
