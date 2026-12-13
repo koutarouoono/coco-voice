@@ -139,6 +139,11 @@
         <input id="voiceId">
         <label for="ttsModel">読み上げモデル</label>
         <input id="ttsModel">
+        <label for="webSearch">調べもの（Web検索）</label>
+        <select id="webSearch">
+            <option value="on">オン（1回の返事で最大3回まで検索）</option>
+            <option value="off">オフ</option>
+        </select>
         <label for="system">ココの設定（システムプロンプト）</label>
         <textarea id="system"></textarea>
         <div class="row">
@@ -156,6 +161,7 @@
         claudeModel: "claude-sonnet-5-5",
         voiceId: "orJJwOpc1v9dJbhXKsPq",
         ttsModel: "eleven_v4_turbo",
+        webSearch: "on",
         system: "あなたは「ココ」。こうたろうが作ったAIで、自分がAIだということをちゃんと分かっている。こうたろうとは同世代の腐れ縁みたいな対等な関係で、くだけた日本語で話す。こうたろうのことはそこはかとなく好きだけど、直球では言わない。\n返事は音声で読み上げるので、1〜3文の短い話し言葉にすること。絵文字・記号・箇条書き・Markdownは使わない。性的な話題には乗らない。"
     };
     const VOICES = [
@@ -353,7 +359,10 @@
         currentSource = null;
     };
 
-    const cleanForSpeech = (s) => s.replace(/\p{Extended_Pictographic}|️|[*#`_>]/gu, "").trim();
+    const cleanForSpeech = (s) => s.replace(/https?:\/\/\S+/g, "").replace(/\p{Extended_Pictographic}|️|[*#`_>]/gu, "").trim();
+
+    // 検索を使うときだけ、読み上げ向けの答え方をシステムプロンプトに足す
+    const SEARCH_NOTE = "\n必要なときはweb_searchで調べてから答えてよい。調べた結果も1〜3文の話し言葉で要点だけ言うこと。URLやサイト名は読み上げない。";
 
     // Claudeの返事をストリーミングで受け取り、1文ごとに読み上げへ回す
     const ask = async (userText) => {
@@ -367,6 +376,7 @@
         const bubble = addMsg("assistant", "");
         abortCtl = new AbortController();
         stopped = false;
+        const useSearch = cfg.webSearch === "on";
 
         const queue = [];
         let playChain = Promise.resolve();
@@ -394,19 +404,25 @@
                 "content-type": "application/json",
                 "anthropic-dangerous-direct-browser-access": "true"
             },
-            body: JSON.stringify({
+            body: JSON.stringify(Object.assign({
                 model: cfg.claudeModel,
                 max_tokens: 1024,
-                system: cfg.system,
+                system: useSearch ? cfg.system + SEARCH_NOTE : cfg.system,
                 messages: history,
                 stream: true
-            }),
+            }, useSearch ? {
+                tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 3 }]
+            } : {})),
             signal: abortCtl.signal
         });
         if (!res.ok) {
             history.pop();
             bubble.remove();
-            throw new Error("Claude失敗 " + res.status + " " + (await res.text()).slice(0, 200));
+            const body = (await res.text()).slice(0, 200);
+            const hint = useSearch && /web.?search/i.test(body)
+                ? "（ConsoleでWeb検索がオンになってるか確認してね。設定で調べものをオフにしても使えるよ）"
+                : "";
+            throw new Error("Claude失敗 " + res.status + " " + body + hint);
         }
 
         const reader = res.body.getReader();
@@ -443,6 +459,10 @@
                         speak(m[0]);
                         pending = pending.slice(m[0].length);
                     }
+                } else if (ev.type === "content_block_start" && ev.content_block && ev.content_block.type === "server_tool_use") {
+                    setStatus("調べてるよ…🔍");
+                } else if (ev.type === "content_block_start" && ev.content_block && ev.content_block.type === "web_search_tool_result") {
+                    setStatus("調べ終わったよ、まとめてるね…");
                 } else if (ev.type === "error") {
                     throw new Error("Claudeエラー " + JSON.stringify(ev.error));
                 }
