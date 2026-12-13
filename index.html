@@ -267,7 +267,19 @@
     });
 
     // iOSはタップの中でAudioContextを起こしておかないと後で音が出ない
+    // iPhoneのマナーモードでも鳴るように、音の使い方をOSに伝える（対応しているSafariだけ）
+    const setAudioSession = (type) => {
+        try {
+            if (navigator.audioSession) {
+                navigator.audioSession.type = type;
+            }
+        } catch (e) {}
+    };
+
     const unlockAudio = () => {
+        if (!recorder || recorder.state !== "recording") {
+            setAudioSession("playback");
+        }
         if (!audioCtx) {
             audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         }
@@ -296,6 +308,7 @@
     };
 
     const startRec = async () => {
+        setAudioSession("play-and-record");
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         const mime = pickMime();
         recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
@@ -310,6 +323,7 @@
     const stopRec = () => new Promise((resolve) => {
         recorder.onstop = () => {
             stream.getTracks().forEach((t) => t.stop());
+            setAudioSession("playback");
             resolve(new Blob(chunks, { type: recorder.mimeType }));
         };
         recorder.stop();
