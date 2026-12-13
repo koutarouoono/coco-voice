@@ -95,7 +95,7 @@
     }
     dialog::backdrop { background: rgba(0, 0, 0, .6); }
     label { display: block; font-size: 13px; color: var(--sub); margin: 12px 0 4px; }
-    dialog input, dialog textarea {
+    dialog input, dialog textarea, dialog select {
         width: 100%;
         font-size: 16px;
         background: var(--bg);
@@ -131,7 +131,9 @@
         <input id="elevenKey" type="password" autocomplete="off">
         <label for="claudeModel">Claudeのモデル</label>
         <input id="claudeModel">
-        <label for="voiceId">ElevenLabsのボイスID</label>
+        <label for="voicePick">ココの声</label>
+        <select id="voicePick"></select>
+        <label for="voiceId">ElevenLabsのボイスID（その他を選んだとき）</label>
         <input id="voiceId">
         <label for="ttsModel">読み上げモデル</label>
         <input id="ttsModel">
@@ -154,8 +156,30 @@
         ttsModel: "eleven_v4_turbo",
         system: "あなたは「ココ」。こうたろうが作ったAIで、自分がAIだということをちゃんと分かっている。こうたろうとは同世代の腐れ縁みたいな対等な関係で、くだけた日本語で話す。こうたろうのことはそこはかとなく好きだけど、直球では言わない。\n返事は音声で読み上げるので、1〜3文の短い話し言葉にすること。絵文字・記号・箇条書き・Markdownは使わない。性的な話題には乗らない。"
     };
+    const VOICES = [
+        { name: "KawaIIchan", id: "orJJwOpc1v9dJbhXKsPq" },
+        { name: "Ayaka（あやか）", id: "dp4HJlekKt0HZFHL2jQg" },
+        { name: "Unya", id: "OPMFuXBnkGNrWUx7xtZY" },
+        { name: "Kuon", id: "B8gJV1IhpuegLxdpXFOE" },
+        { name: "Kiyomi", id: "pdJqk51tDVoes2IzwOyU" }
+    ];
     const FIELDS = Object.keys(DEFAULTS);
     const $ = (id) => document.getElementById(id);
+
+    for (const v of VOICES) {
+        $("voicePick").add(new Option(v.name, v.id));
+    }
+    $("voicePick").add(new Option("その他（IDを入力）", ""));
+
+    // プルダウンで選んだ声のIDを下の欄に入れる。「その他」なら欄を直接書けるようにする
+    const syncVoiceField = () => {
+        const custom = $("voicePick").value === "";
+        $("voiceId").disabled = !custom;
+        if (!custom) {
+            $("voiceId").value = $("voicePick").value;
+        }
+    };
+    $("voicePick").addEventListener("change", syncVoiceField);
 
     let cfg = { ...DEFAULTS };
     try {
@@ -187,6 +211,8 @@
         for (const f of FIELDS) {
             $(f).value = cfg[f];
         }
+        $("voicePick").value = VOICES.some((v) => v.id === cfg.voiceId) ? cfg.voiceId : "";
+        syncVoiceField();
         $("settings").showModal();
     };
 
