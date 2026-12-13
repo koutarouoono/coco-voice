@@ -266,7 +266,6 @@
         setStatus("会話をリセットしたよ");
     });
 
-    // iOSはタップの中でAudioContextを起こしておかないと後で音が出ない
     // iPhoneのマナーモードでも鳴るように、音の使い方をOSに伝える（対応しているSafariだけ）
     const setAudioSession = (type) => {
         try {
@@ -276,6 +275,7 @@
         } catch (e) {}
     };
 
+    // iOSはタップの中でAudioContextを起こしておかないと後で音が出ない
     const unlockAudio = () => {
         if (!recorder || recorder.state !== "recording") {
             setAudioSession("playback");
